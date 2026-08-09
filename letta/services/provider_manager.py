@@ -1,9 +1,10 @@
+import hashlib
 from typing import List, Optional, Tuple, Union
 
 from sqlalchemy import and_, select
 
 from letta.log import get_logger
-from letta.orm.errors import UniqueConstraintViolationError
+from letta.model_aliases import get_deprecated_google_handle_replacement
 from letta.orm.provider import Provider as ProviderModel
 from letta.orm.provider_model import ProviderModel as ProviderModelORM
 from letta.otel.tracing import trace_method
@@ -19,6 +20,9 @@ from letta.utils import enforce_types
 from letta.validators import raise_on_invalid_id
 
 logger = get_logger(__name__)
+
+# Auto mode model handles
+AUTO_MODE_HANDLES = ["letta/auto", "letta/auto-fast", "letta/auto-chat"]
 
 
 class ProviderManager:
@@ -410,7 +414,7 @@ class ProviderManager:
             try:
                 provider_model = await ProviderModel.read_async(db_session=session, identifier=provider_id, actor=actor)
                 return provider_model.to_pydantic()
-            except:
+            except Exception:
                 # If not found, try to get as global provider (organization_id=NULL)
                 from sqlalchemy import select
 
@@ -675,7 +679,7 @@ class ProviderManager:
             for llm_config in llm_models:
                 logger.info(f"  Checking LLM model: {llm_config.handle} (name: {llm_config.model})")
 
-                # Check if model already exists (excluding soft-deleted ones)
+                # Check if model already exists by handle (excluding soft-deleted ones)
                 existing = await ProviderModelORM.list_async(
                     db_session=session,
                     limit=1,
@@ -686,6 +690,19 @@ class ProviderManager:
                         "model_type": "llm",  # Must check model_type since handle can be same for LLM and embedding
                     },
                 )
+
+                # Also check by name+provider_id (covers unique_model_per_provider_and_type constraint)
+                if not existing:
+                    existing = await ProviderModelORM.list_async(
+                        db_session=session,
+                        limit=1,
+                        check_is_deleted=True,
+                        **{
+                            "name": llm_config.model,
+                            "provider_id": provider.id,
+                            "model_type": "llm",
+                        },
+                    )
 
                 if not existing:
                     logger.info(f"    Creating new LLM model {llm_config.handle}")
@@ -710,19 +727,12 @@ class ProviderManager:
                         f"org_id={pydantic_model.organization_id}"
                     )
 
-                    # Convert to ORM
                     model = ProviderModelORM(**pydantic_model.model_dump(to_orm=True))
-                    try:
-                        await model.create_async(session)
-                        logger.info(f"    ✓ Successfully created LLM model {llm_config.handle} with ID {model.id}")
-                    except Exception as e:
-                        logger.info(f"    ✗ Failed to create LLM model {llm_config.handle}: {e}")
-                        # Log the full error details
-                        import traceback
-
-                        logger.info(f"    Full traceback: {traceback.format_exc()}")
-                        # Roll back the session to clear the failed transaction
-                        await session.rollback()
+                    result = await model.create_async(session, ignore_conflicts=True)
+                    if result:
+                        logger.info(f"    ✓ Successfully created LLM model {llm_config.handle}")
+                    else:
+                        logger.info(f"    LLM model {llm_config.handle} already exists (concurrent insert), skipping")
                 else:
                     # Check if max_context_window or model_endpoint_type needs to be updated
                     existing_model = existing[0]
@@ -754,7 +764,7 @@ class ProviderManager:
             for embedding_config in embedding_models:
                 logger.info(f"  Checking embedding model: {embedding_config.handle} (name: {embedding_config.embedding_model})")
 
-                # Check if model already exists (excluding soft-deleted ones)
+                # Check if model already exists by handle (excluding soft-deleted ones)
                 existing = await ProviderModelORM.list_async(
                     db_session=session,
                     limit=1,
@@ -765,6 +775,19 @@ class ProviderManager:
                         "model_type": "embedding",  # Must check model_type since handle can be same for LLM and embedding
                     },
                 )
+
+                # Also check by name+provider_id (covers unique_model_per_provider_and_type constraint)
+                if not existing:
+                    existing = await ProviderModelORM.list_async(
+                        db_session=session,
+                        limit=1,
+                        check_is_deleted=True,
+                        **{
+                            "name": embedding_config.embedding_model,
+                            "provider_id": provider.id,
+                            "model_type": "embedding",
+                        },
+                    )
 
                 if not existing:
                     logger.info(f"    Creating new embedding model {embedding_config.handle}")
@@ -787,19 +810,12 @@ class ProviderManager:
                         f"org_id={pydantic_model.organization_id}"
                     )
 
-                    # Convert to ORM
                     model = ProviderModelORM(**pydantic_model.model_dump(to_orm=True))
-                    try:
-                        await model.create_async(session)
-                        logger.info(f"    ✓ Successfully created embedding model {embedding_config.handle} with ID {model.id}")
-                    except Exception as e:
-                        logger.error(f"    ✗ Failed to create embedding model {embedding_config.handle}: {e}")
-                        # Log the full error details
-                        import traceback
-
-                        logger.error(f"    Full traceback: {traceback.format_exc()}")
-                        # Roll back the session to clear the failed transaction
-                        await session.rollback()
+                    result = await model.create_async(session, ignore_conflicts=True)
+                    if result:
+                        logger.info(f"    ✓ Successfully created embedding model {embedding_config.handle}")
+                    else:
+                        logger.info(f"    Embedding model {embedding_config.handle} already exists (concurrent insert), skipping")
                 else:
                     # Check if model_endpoint_type needs to be updated
                     existing_model = existing[0]
@@ -918,7 +934,31 @@ class ProviderManager:
             all_models = {(m.handle, m.model_type): m for m in global_models}
             all_models.update({(m.handle, m.model_type): m for m in org_models})
 
-            return [m.to_pydantic() for m in all_models.values()]
+            models = [m.to_pydantic() for m in all_models.values()]
+
+            from letta.settings import model_settings
+
+            if model_settings.auto_mode_enabled and not provider_id and (model_type is None or model_type == "llm"):
+                for handle in AUTO_MODE_HANDLES:
+                    # Generate deterministic 8-char hex ID from handle
+                    handle_hash = hashlib.sha256(handle.encode()).hexdigest()[:8]
+                    models.append(
+                        PydanticProviderModel(
+                            id=f"model-{handle_hash}",
+                            handle=handle,
+                            name=handle.split("/")[1],
+                            display_name=handle.split("/")[1],
+                            provider_id="letta",
+                            model_type="llm",
+                            model_endpoint_type="openai",
+                            enabled=True,
+                            max_context_window=180000,
+                            supports_token_streaming=True,
+                            supports_tool_calling=True,
+                        )
+                    )
+
+            return models
 
     @enforce_types
     @trace_method
@@ -940,9 +980,42 @@ class ProviderManager:
             NoResultFound: If the handle doesn't exist in the database or BYOK provider
         """
         from letta.orm.errors import NoResultFound
+        from letta.settings import model_settings
+
+        # Auto mode handles return a placeholder config for storage/persistence
+        if handle in AUTO_MODE_HANDLES:
+            if not model_settings.auto_mode_enabled:
+                raise NoResultFound(f"Auto mode not enabled for handle='{handle}'")
+            if handle == "letta/auto":
+                model_name = "auto"
+            elif handle == "letta/auto-fast":
+                model_name = "auto-fast"
+            else:
+                model_name = "auto-chat"
+            return LLMConfig(
+                model=model_name,
+                model_endpoint_type="openai",
+                model_endpoint="",
+                context_window=180000,
+                handle=handle,
+                max_tokens=8192,
+                provider_name="letta",
+                provider_category=ProviderCategory.base,
+            )
 
         # Look up the model by handle in the database (for base providers)
         model = await self.get_model_by_handle_async(handle=handle, actor=actor, model_type="llm")
+
+        if not model:
+            redirected_handle = get_deprecated_google_handle_replacement(handle)
+            if redirected_handle != handle:
+                logger.warning(
+                    "Model handle '%s' has been discontinued by Google; automatically using '%s' instead.",
+                    handle,
+                    redirected_handle,
+                )
+                handle = redirected_handle
+                model = await self.get_model_by_handle_async(handle=handle, actor=actor, model_type="llm")
 
         if not model:
             # Model not in DB - check if it's from a BYOK provider
@@ -979,10 +1052,13 @@ class ProviderManager:
         # Get the default max_output_tokens from the provider (provider-specific logic)
         max_tokens = typed_provider.get_default_max_output_tokens(model.name)
 
-        # Determine the model endpoint - use provider's base_url if set,
-        # otherwise use provider-specific defaults
+        # Determine the model endpoint - use provider's OpenAI-compatible base_url if available,
+        # otherwise fall back to raw base_url or provider-specific defaults
 
-        if typed_provider.base_url:
+        if hasattr(typed_provider, "openai_compat_base_url"):
+            # For providers like ollama/vllm/lmstudio that need /v1 appended for OpenAI compatibility
+            model_endpoint = typed_provider.openai_compat_base_url
+        elif typed_provider.base_url:
             model_endpoint = typed_provider.base_url
         elif provider.provider_type == ProviderType.chatgpt_oauth:
             # ChatGPT OAuth uses the ChatGPT backend API, not a generic endpoint pattern
@@ -992,7 +1068,10 @@ class ProviderManager:
         else:
             model_endpoint = f"https://api.{provider.provider_type.value}.com/v1"
 
-        # Construct the LLMConfig from the model and provider data
+        # Construct the LLMConfig from the model and provider data.
+        # SGLang providers get return_token_ids/return_logprobs=True so the native
+        # adapter is used and token IDs are returned for RL training.
+        is_sglang = provider.provider_type == ProviderType.sglang
         llm_config = LLMConfig(
             model=model.name,
             model_endpoint_type=model.model_endpoint_type,
@@ -1002,6 +1081,8 @@ class ProviderManager:
             provider_name=provider.name,
             provider_category=provider.provider_category,
             max_tokens=max_tokens,
+            return_token_ids=is_sglang,
+            return_logprobs=is_sglang,
         )
 
         return llm_config
@@ -1034,7 +1115,7 @@ class ProviderManager:
             # Model not in DB - check if it's from a BYOK provider
             # Handle format is "provider_name/model_name"
             if "/" in handle:
-                provider_name, model_name = handle.split("/", 1)
+                provider_name, _model_name = handle.split("/", 1)
                 byok_providers = await self.list_providers_async(
                     actor=actor,
                     name=provider_name,

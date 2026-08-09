@@ -5,6 +5,7 @@
 import asyncio
 import json
 import re
+import time
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Dict, Optional
@@ -42,7 +43,7 @@ def get_cancellation_event_for_run(run_id: str) -> asyncio.Event:
 class RunCancelledException(Exception):
     """Exception raised when a run is explicitly cancelled (not due to client timeout)"""
 
-    def __init__(self, run_id: str, message: str = None):
+    def __init__(self, run_id: str, message: str | None = None):
         self.run_id = run_id
         super().__init__(message or f"Run {run_id} was explicitly cancelled")
 
@@ -51,6 +52,7 @@ async def add_keepalive_to_stream(
     stream_generator: AsyncIterator[str | bytes],
     run_id: str,
     keepalive_interval: float = 30.0,
+    max_stream_silence: float = 1800.0,
 ) -> AsyncIterator[str | bytes]:
     """
     Adds periodic keepalive messages to a stream to prevent connection timeouts.
@@ -59,9 +61,14 @@ async def add_keepalive_to_stream(
     whether data is flowing. This ensures connections stay alive during long
     operations like tool execution.
 
+    If no non-keepalive data is received from the wrapped stream for
+    ``max_stream_silence`` seconds, the wrapper terminates the stream to avoid
+    keeping connections alive indefinitely on ping-only hangs.
+
     Args:
         stream_generator: The original stream generator to wrap
         keepalive_interval: Seconds between keepalive messages (default: 30)
+        max_stream_silence: Maximum seconds with no stream data before terminating (default: 1800)
 
     Yields:
         Original stream chunks interspersed with keepalive messages
@@ -71,6 +78,7 @@ async def add_keepalive_to_stream(
     queue = asyncio.Queue(maxsize=1)
     stream_exhausted = False
     last_seq_id = None
+    last_data_time = time.monotonic()
 
     async def stream_reader():
         """Read from the original stream and put items in the queue."""
@@ -95,6 +103,8 @@ async def add_keepalive_to_stream(
                     # Stream finished
                     break
                 elif msg_type == "data":
+                    last_data_time = time.monotonic()
+
                     # Track seq_id from chunks for ping messages
                     if isinstance(data, str):
                         seq_id_match = re.search(r'"seq_id":(\d+)', data)  # Look for "seq_id":<number> pattern in the SSE chunk
@@ -106,6 +116,15 @@ async def add_keepalive_to_stream(
             except asyncio.TimeoutError:
                 # No data received within keepalive interval
                 if not stream_exhausted:
+                    silence = time.monotonic() - last_data_time
+                    if silence > max_stream_silence:
+                        logger.warning(
+                            f"Stream for run {run_id} has emitted only keepalives for {silence:.0f}s "
+                            f"(limit {max_stream_silence}s), terminating keepalive wrapper"
+                        )
+                        reader_task.cancel()
+                        break
+
                     # Send keepalive ping with the last seq_id to allow clients to track progress
                     yield f"data: {LettaPing(id=f'ping-{uuid4()}', date=datetime.now(timezone.utc), run_id=run_id, seq_id=last_seq_id).model_dump_json()}\n\n"
                 else:
@@ -228,7 +247,7 @@ class StreamingResponseWithStatusCode(StreamingResponse):
                 await asyncio.shield(self._protected_stream_response(send))
             except asyncio.CancelledError:
                 logger.info("Stream response was cancelled, but shielded task should continue")
-            except anyio.ClosedResourceError:
+            except (anyio.ClosedResourceError, anyio.BrokenResourceError):
                 logger.info("Client disconnected, but shielded task should continue")
                 self._client_connected = False
             except PendingApprovalError as e:
@@ -272,7 +291,7 @@ class StreamingResponseWithStatusCode(StreamingResponse):
                         "more_body": more_body,
                     }
                 )
-            except anyio.ClosedResourceError:
+            except (anyio.ClosedResourceError, anyio.BrokenResourceError):
                 logger.info("Client disconnected during initial response, continuing processing without sending more chunks")
                 self._client_connected = False
 
@@ -302,10 +321,9 @@ class StreamingResponseWithStatusCode(StreamingResponse):
                                 "more_body": more_body,
                             }
                         )
-                    except anyio.ClosedResourceError:
+                    except (anyio.ClosedResourceError, anyio.BrokenResourceError):
                         logger.info("Client disconnected, continuing processing without sending more data")
                         self._client_connected = False
-                        # Continue processing but don't try to send more data
 
         # Handle explicit run cancellations (should not throw error)
         except RunCancelledException as exc:
@@ -332,7 +350,7 @@ class StreamingResponseWithStatusCode(StreamingResponse):
                             "more_body": more_body,
                         }
                     )
-                except anyio.ClosedResourceError:
+                except (anyio.ClosedResourceError, anyio.BrokenResourceError):
                     self._client_connected = False
             return
 
@@ -369,7 +387,7 @@ class StreamingResponseWithStatusCode(StreamingResponse):
                             "more_body": more_body,
                         }
                     )
-                except anyio.ClosedResourceError:
+                except (anyio.ClosedResourceError, anyio.BrokenResourceError):
                     self._client_connected = False
 
             capture_sentry_exception(exc)
@@ -377,5 +395,5 @@ class StreamingResponseWithStatusCode(StreamingResponse):
         if more_body and self._client_connected:
             try:
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
-            except anyio.ClosedResourceError:
+            except (anyio.ClosedResourceError, anyio.BrokenResourceError):
                 self._client_connected = False

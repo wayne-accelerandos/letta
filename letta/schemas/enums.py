@@ -53,10 +53,12 @@ class PrimitiveType(str, Enum):
 class ProviderType(str, Enum):
     anthropic = "anthropic"
     azure = "azure"
+    baseten = "baseten"
     bedrock = "bedrock"
     cerebras = "cerebras"
     chatgpt_oauth = "chatgpt_oauth"
     deepseek = "deepseek"
+    fireworks = "fireworks"
     google_ai = "google_ai"
     google_vertex = "google_vertex"
     groq = "groq"
@@ -73,6 +75,7 @@ class ProviderType(str, Enum):
     openrouter = "openrouter"
     xai = "xai"
     zai = "zai"
+    zai_coding = "zai_coding"
 
 
 class AgentType(str, Enum):
@@ -96,6 +99,14 @@ class ProviderCategory(str, Enum):
     byok = "byok"
 
 
+class LLMCallType(str, Enum):
+    """Type of LLM call for telemetry tracking."""
+
+    agent_step = "agent_step"
+    summarization = "summarization"
+    tool_generation = "tool_generation"
+
+
 class MessageRole(str, Enum):
     assistant = "assistant"
     user = "user"
@@ -103,6 +114,7 @@ class MessageRole(str, Enum):
     function = "function"
     system = "system"
     approval = "approval"
+    summary = "summary"
 
 
 class MessageSourceType(str, Enum):
