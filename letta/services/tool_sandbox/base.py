@@ -1,13 +1,16 @@
+import importlib
+import inspect
 import os
 import pickle
 import uuid
 from abc import ABC, abstractmethod
 from typing import Any, Dict, Optional
 
+from letta.constants import LETTA_MULTI_AGENT_TOOL_MODULE_NAME
 from letta.functions.helpers import generate_model_from_args_json_schema
 from letta.otel.tracing import trace_method
 from letta.schemas.agent import AgentState
-from letta.schemas.enums import ToolSourceType
+from letta.schemas.enums import ToolSourceType, ToolType
 from letta.schemas.sandbox_config import SandboxConfig
 from letta.schemas.tool import Tool
 from letta.schemas.tool_execution_result import ToolExecutionResult
@@ -63,6 +66,10 @@ class AsyncToolSandboxBase(ABC):
                 raise ValueError(
                     f"Agent attempted to invoke tool {self.tool_name} that does not exist for organization {self.user.organization_id}"
                 )
+
+            if not self.tool.source_code and self.tool.tool_type == ToolType.LETTA_MULTI_AGENT_CORE:
+                module = importlib.import_module(LETTA_MULTI_AGENT_TOOL_MODULE_NAME)
+                self.tool.source_code = inspect.getsource(module)
 
             # TypeScript tools do not support agent_state or agent_id injection as function params
             # (these are Python-only features). Instead, agent_id is exposed via LETTA_AGENT_ID env var.
@@ -192,6 +199,7 @@ class AsyncToolSandboxBase(ABC):
             [
                 "from typing import *",
                 "import pickle",
+                "import json as _letta_json",
                 "import sys",
                 "import base64",
                 "import struct",
@@ -202,7 +210,7 @@ class AsyncToolSandboxBase(ABC):
             lines.append("import asyncio")
 
         if inject_agent_state:
-            lines.extend(["import letta", "from letta import *"])  # noqa: F401
+            lines.extend(["import letta", "from letta import *"])
 
         # Import Letta client if available (wrapped in try/except for sandboxes without letta_client installed)
         if inject_letta_client:
@@ -302,11 +310,18 @@ class AsyncToolSandboxBase(ABC):
                     '    print(f"Failed to serialize result with Pydantic wrapper: {e}")',
                     "    _serialized_result = str(_function_result)",
                     "",
+                    "if agent_state is not None:",
+                    "    try:",
+                    "        _letta_agent_state_payload = agent_state.model_dump(mode='json')",
+                    "    except Exception:",
+                    "        _letta_agent_state_payload = None",
+                    "else:",
+                    "    _letta_agent_state_payload = None",
                     f"{local_sandbox_result_var_name} = {{",
                     '    "results": _serialized_result,',
-                    '    "agent_state": agent_state',
+                    '    "agent_state": _letta_agent_state_payload',
                     "}",
-                    f"{local_sandbox_result_var_name}_pkl = pickle.dumps({local_sandbox_result_var_name})",
+                    f"{local_sandbox_result_var_name}_pkl = _letta_json.dumps({local_sandbox_result_var_name}, default=str).encode('utf-8')",
                 ]
             )
         else:
@@ -332,9 +347,16 @@ class AsyncToolSandboxBase(ABC):
                     '        print(f"Failed to serialize result with Pydantic wrapper: {e}")',
                     "        _serialized_result = str(_function_result)",
                     "",
+                    "    if agent_state is not None:",
+                    "        try:",
+                    "            _letta_agent_state_payload = agent_state.model_dump(mode='json')",
+                    "        except Exception:",
+                    "            _letta_agent_state_payload = None",
+                    "    else:",
+                    "        _letta_agent_state_payload = None",
                     "    return {",
                     '        "results": _serialized_result,',
-                    '        "agent_state": agent_state',
+                    '        "agent_state": _letta_agent_state_payload',
                     "    }",
                 ]
             )
@@ -342,7 +364,9 @@ class AsyncToolSandboxBase(ABC):
                 lines.append(f"{local_sandbox_result_var_name} = await _async_wrapper()")
             else:
                 lines.append(f"{local_sandbox_result_var_name} = asyncio.run(_async_wrapper())")
-            lines.append(f"{local_sandbox_result_var_name}_pkl = pickle.dumps({local_sandbox_result_var_name})")
+            lines.append(
+                f"{local_sandbox_result_var_name}_pkl = _letta_json.dumps({local_sandbox_result_var_name}, default=str).encode('utf-8')"
+            )
 
         if wrap_print_with_markers:
             lines.extend(
@@ -438,7 +462,7 @@ class AsyncToolSandboxBase(ABC):
                 if isinstance(node, ast.AsyncFunctionDef) and node.name == self.tool.name:
                     return True
             return False
-        except:
+        except Exception:
             return False
 
     def use_top_level_await(self) -> bool:

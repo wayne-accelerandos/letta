@@ -265,7 +265,7 @@ class TestGoogleVertexClientEmbeddings:
         mock_embedding = Mock()
         mock_embedding.values = [0.1] * 768
 
-        async def mock_embed_content(model, contents):
+        async def mock_embed_content(model, contents, config=None):
             api_call_sizes.append(len(contents))
             mock_response = Mock()
             mock_response.embeddings = [mock_embedding] * len(contents)
@@ -295,7 +295,7 @@ class TestGoogleVertexClientEmbeddings:
         mock_embedding = Mock()
         mock_embedding.values = [0.1] * 768
 
-        async def mock_embed_content(model, contents):
+        async def mock_embed_content(model, contents, config=None):
             contents_received.extend(contents)
             mock_response = Mock()
             mock_response.embeddings = [mock_embedding] * len(contents)
@@ -376,7 +376,7 @@ class TestGoogleVertexClientEmbeddings:
         mock_embedding = Mock()
         mock_embedding.values = [0.1] * 768
 
-        async def mock_embed_content(model, contents):
+        async def mock_embed_content(model, contents, config=None):
             called_with_model.append(model)
             mock_response = Mock()
             mock_response.embeddings = [mock_embedding] * len(contents)
@@ -401,7 +401,7 @@ class TestGoogleVertexClientEmbeddings:
 
         client = GoogleVertexClient(actor=mock_user)
 
-        async def ordered_embed(model, contents):
+        async def ordered_embed(model, contents, config=None):
             mock_response = Mock()
             mock_response.embeddings = []
             for text in contents:
@@ -435,7 +435,7 @@ class TestGoogleVertexClientEmbeddings:
 
         concurrent_calls = []
 
-        async def slow_embed_content(model, contents):
+        async def slow_embed_content(model, contents, config=None):
             concurrent_calls.append(("start", len(contents)))
             await asyncio.sleep(0)  # yield to event loop so other tasks can start
             concurrent_calls.append(("end", len(contents)))
@@ -515,7 +515,7 @@ class TestGoogleAIClientEmbeddings:
         mock_embedding = Mock()
         mock_embedding.values = [0.1] * 3072
 
-        async def mock_embed_content(model, contents):
+        async def mock_embed_content(model, contents, config=None):
             api_call_sizes.append(len(contents))
             mock_response = Mock()
             mock_response.embeddings = [mock_embedding] * len(contents)
@@ -545,7 +545,7 @@ class TestGoogleAIClientEmbeddings:
         mock_embedding = Mock()
         mock_embedding.values = [0.1] * 3072
 
-        async def mock_embed_content(model, contents):
+        async def mock_embed_content(model, contents, config=None):
             contents_received.extend(contents)
             mock_response = Mock()
             mock_response.embeddings = [mock_embedding] * len(contents)
@@ -571,7 +571,7 @@ class TestGoogleAIClientEmbeddings:
 
         client = GoogleAIClient(actor=mock_user)
 
-        async def ordered_embed(model, contents):
+        async def ordered_embed(model, contents, config=None):
             mock_response = Mock()
             mock_response.embeddings = []
             for text in contents:
@@ -622,7 +622,7 @@ class TestGoogleAIClientEmbeddings:
         mock_embedding = Mock()
         mock_embedding.values = [0.1] * 3072
 
-        async def mock_embed_content(model, contents):
+        async def mock_embed_content(model, contents, config=None):
             called_with_model.append(model)
             mock_response = Mock()
             mock_response.embeddings = [mock_embedding] * len(contents)
@@ -684,7 +684,7 @@ class TestGoogleAIClientEmbeddings:
         concurrent_calls = []
         import asyncio
 
-        async def slow_embed_content(model, contents):
+        async def slow_embed_content(model, contents, config=None):
             concurrent_calls.append(("start", len(contents)))
             await asyncio.sleep(0)  # yield to event loop so other tasks can start
             concurrent_calls.append(("end", len(contents)))

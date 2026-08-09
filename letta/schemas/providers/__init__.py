@@ -3,6 +3,7 @@
 from .anthropic import AnthropicProvider
 from .azure import AzureProvider
 from .base import Provider, ProviderBase, ProviderCheck, ProviderCreate, ProviderUpdate
+from .baseten import BasetenProvider
 from .bedrock import BedrockProvider
 from .cerebras import CerebrasProvider
 from .chatgpt_oauth import ChatGPTOAuthProvider
@@ -21,18 +22,12 @@ from .sglang import SGLangProvider
 from .together import TogetherProvider
 from .vllm import VLLMProvider
 from .xai import XAIProvider
-from .zai import ZAIProvider
+from .zai import ZAICodingProvider, ZAIProvider
 
 __all__ = [
-    # Base classes
-    "Provider",
-    "ProviderBase",
-    "ProviderCreate",
-    "ProviderUpdate",
-    "ProviderCheck",
-    # Provider implementations
     "AnthropicProvider",
     "AzureProvider",
+    "BasetenProvider",
     "BedrockProvider",
     "CerebrasProvider",
     "ChatGPTOAuthProvider",
@@ -40,16 +35,22 @@ __all__ = [
     "GoogleAIProvider",
     "GoogleVertexProvider",
     "GroqProvider",
-    "LettaProvider",
     "LMStudioOpenAIProvider",
+    "LettaProvider",
     "MiniMaxProvider",
     "MistralProvider",
     "OllamaProvider",
     "OpenAIProvider",
-    "TogetherProvider",
-    "VLLMProvider",  # Replaces ChatCompletions and Completions
-    "SGLangProvider",
-    "XAIProvider",
-    "ZAIProvider",
     "OpenRouterProvider",
+    "Provider",
+    "ProviderBase",
+    "ProviderCheck",
+    "ProviderCreate",
+    "ProviderUpdate",
+    "SGLangProvider",
+    "TogetherProvider",
+    "VLLMProvider",
+    "XAIProvider",
+    "ZAICodingProvider",
+    "ZAIProvider",
 ]
