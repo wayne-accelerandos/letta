@@ -10,6 +10,7 @@ import httpx
 import pydantic_core
 from google.genai import Client, errors
 from google.genai.types import (
+    EmbedContentConfig,
     FunctionCallingConfig,
     FunctionCallingConfigMode,
     GenerateContentResponse,
@@ -1195,7 +1196,11 @@ class GoogleVertexClient(LLMClientBase):
                     f"batch_size={len(chunk_inputs)}, model={embedding_config.embedding_model}"
                 )
 
-                task = client.aio.models.embed_content(model=embedding_config.embedding_model, contents=chunk_inputs)
+                task = client.aio.models.embed_content(
+                    model=embedding_config.embedding_model,
+                    contents=chunk_inputs,
+                    config=EmbedContentConfig(output_dimensionality=embedding_config.embedding_dim),
+                )
                 tasks.append(task)
                 task_metadata.append((start_idx, chunk_inputs, current_batch_size))
 
